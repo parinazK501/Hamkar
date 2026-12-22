@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>هم‌کار</title>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f5f4f0;--ink:#20251f;--muted:#6d756d;--line:#e3e5dd;--green:#486b55;--soft:#eaf0e9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Vazirmatn,Tahoma,sans-serif}
+button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:10px;padding:8px 13px;background:var(--soft);color:var(--green)}
+.btn{background:var(--green);color:#fff}.hidden{display:none!important}
+input,textarea,select{border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;width:100%}
+label{display:grid;gap:6px;margin:12px 0;font-size:13px;color:var(--muted)}
+.box{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;width:min(460px,100%);max-height:90vh;overflow:auto}
+.center{min-height:100vh;display:grid;place-items:center;padding:16px}
+.app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+aside{background:#202c25;padding:20px 12px;display:flex;flex-direction:column;gap:5px}
+aside button{background:none;color:#c4cec4;text-align:right}aside button.on{background:#35483b;color:#fff}
+main{padding:24px clamp(13px,4vw,44px);min-width:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}.row input,.row select{width:auto}
+.item{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.meta{font-size:12px;color:var(--muted);margin-top:4px;white-space:pre-wrap}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px}.stats .item b{font-size:26px}
+#modal{position:fixed;inset:0;background:#14201980;display:grid;place-items:center;padding:16px}
+@media(max-width:800px){.app{grid-template-columns:1fr;grid-template-rows:auto 1fr}aside{flex-direction:row;overflow:auto;white-space:nowrap;padding:8px}}
+</style></head><body>
+<div id="auth" class="center"><div class="box"><h2>هم‌کار</h2>
+<label>ایمیل<input id="email" type="email"></label><label>رمز عبور<input id="password" type="password"></label>
+<label>نام نمایشی (فقط برای ساخت حساب)<input id="fullName"></label>
+<div class="row"><button class="btn" onclick="authenticate(false)">ورود</button><button onclick="authenticate(true)">ساخت حساب</button></div><div id="msg" class="meta"></div></div></div>
+<div id="app" class="app hidden"><aside id="nav"></aside><main><div class="row"><h2 id="title" style="margin:0;flex:1"></h2><button onclick="logout()">خروج</button></div><div id="view"></div></main></div>
+<div id="modal" class="hidden"><div class="box" id="modalBody"></div></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const sb=supabase.createClient('https://bcevfuarqvmsvffpfjhf.supabase.co','sb_publishable_sCbcasCpUqU_W77CtEb-GA_fgbH63-B');
+const $=id=>document.getElementById(id);
+const ST={todo:'برای انجام',doing:'در حال انجام',waiting:'منتظر پاسخ',done:'انجام‌شده'},PR={urgent:'فوری',high:'بالا',medium:'متوسط',low:'کم'},TY={idea:'ایده',request:'درخواست',note:'یادداشت'},RS={pending:'فعال',completed:'انجام‌شده',cancelled:'لغوشده'},ROLE={owner:'مالک',admin:'مدیر',member:'عضو'};
+const PAGES={home:'نمای کلی',tasks:'وظایف',projects:'پروژه‌ها',inbox:'ورودی هوشمند',meetings:'جلسات',reminders:'یادآوری‌ها',reports:'گزارش‌ها',team:'اعضا'};
+let user,ws,role,cur='home',D={projects:[],tasks:[],inbox_items:[],meetings:[],reminders:[],members:[]},F={q:'',status:'',project:'',sort:'newest',rem:'pending'};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const admin=()=>role==='owner'||role==='admin';
+const day=d=>d?new Date(d+'T12:00').toLocaleDateString('fa-IR'):'بدون موعد';
+const when=d=>d?new Date(d).toLocaleString('fa-IR'):'بدون تاریخ';
+const today=()=>new Date().toLocaleDateString('en-CA');
+const who=id=>id?D.members.find(m=>m.user_id===id)?.profiles?.full_name||(id===user.id?'من':'عضو'):'بدون مسئول';
+const pname=id=>D.projects.find(p=>p.id===id)?.name||'بدون پروژه';
+const btn=(label,call,cls='')=>`<button class="${cls}" onclick="${call}">${label}</button>`;
+const row=(title,meta,actions='')=>`<div class="item"><div style="flex:1"><b>${esc(title)}</b><div class="meta">${esc(meta)}</div></div><div>${actions}</div></div>`;
+const list=a=>a.join('')||'<div class="meta">موردی ثبت نشده است.</div>';
+const opts=(map,sel)=>Object.entries(map).map(([v,n])=>`<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(n)}</option>`).join('');
+const projectMap=()=>Object.fromEntries(D.projects.map(p=>[p.id,p.name]));
+const memberMap=()=>Object.fromEntries(D.members.map(m=>[m.user_id,who(m.user_id)]));
+const field=(label,id,value='',type='text')=>`<label>${label}<input id="${id}" type="${type}" value="${esc(value)}"></label>`;
+const area=(label,id,value='')=>`<label>${label}<textarea id="${id}" rows="3">${esc(value)}</textarea></label>`;
+const select=(label,id,map,sel,empty)=>`<label>${label}<select id="${id}">${empty?`<option value="">${empty}</option>`:''}${opts(map,sel)}</select></label>`;
+
+async function authenticate(signup){
+  const email=$('email').value.trim().toLowerCase(),password=$('password').value;
+  if(!email||password.length<6){$('msg').textContent='ایمیل و رمز حداقل ۶ کاراکتری وارد کنید.';return}
+  const r=signup?await sb.auth.signUp({email,password,options:{data:{full_name:$('fullName').value.trim()},emailRedirectTo:location.origin}}):await sb.auth.signInWithPassword({email,password});
+  if(r.error){$('msg').textContent=r.error.message;return}
+  if(!r.data.session){$('msg').textContent='ایمیل تأیید را باز کنید و سپس وارد شوید.';return}
+  boot(r.data.user);
+}
+async function boot(u){
+  if(user)return;user=u;
+  const find=()=>sb.from('workspace_members').select('workspace_id,role').eq('user_id',u.id).order('joined_at').limit(1);
+  let r=await find();
+  if(!r.error&&!r.data.length){const c=await sb.rpc('create_workspace',{workspace_name:'هم‌کار'});r=c.error?c:await find()}
+  if(r.error){alert(r.error.message);user=null;return}
+  ws=r.data[0].workspace_id;role=r.data[0].role;
+  $('auth').classList.add('hidden');$('app').classList.remove('hidden');
+  await load();
+}
+async function load(){
+  const get=(t,col)=>sb.from(t).select('*').eq('workspace_id',ws).order(col,{ascending:t==='reminders'});
+  const r=await Promise.all([get('projects','created_at'),get('tasks','created_at'),get('inbox_items','created_at'),get('meetings','meeting_at'),get('reminders','remind_at'),sb.from('workspace_members').select('user_id,role').eq('workspace_id',ws),sb.from('profiles').select('id,full_name')]);
+  const bad=r.find(x=>x.error);if(bad)alert(bad.error.message);
+  const [projects,tasks,inbox_items,meetings,reminders,m,profiles]=r.map(x=>x.data||[]);
+  D={projects,tasks,inbox_items,meetings,reminders,members:m.map(x=>({...x,profiles:profiles.find(p=>p.id===x.user_id)}))};
+  render();
+}
+/* RLS can silently match zero rows, so every write asks for the rows back */
+async function write(query){
+  const r=await query.select();
+  if(r.error||!r.data.length){alert(r.error?r.error.message:'اجازهٔ این تغییر را ندارید.');return false}
+  closeModal();await load();return true;
+}
+const save=(table,data,id)=>write(id?sb.from(table).update(data).eq('id',id):sb.from(table).insert({workspace_id:ws,...data}));
+function open_(html,onSave){
+  $('modalBody').innerHTML=html+'<div class="row">'+(onSave?'<button class="btn" id="ok">ذخیره</button>':'')+btn('بستن','closeModal()')+'</div>';
+  if(onSave)$('ok').onclick=onSave;$('modal').classList.remove('hidden');
+}
+function closeModal(){$('modal').classList.add('hidden');$('modalBody').innerHTML=''}
+
+function taskForm(id,inboxId){
+  const t=D.tasks.find(x=>x.id===id)||{},i=D.inbox_items.find(x=>x.id===inboxId);
+  open_(field('عنوان','fTitle',t.title||i?.content.split('\n')[0]||'')+area('توضیحات','fDesc',t.description||i?.content||'')+select('پروژه','fProject',projectMap(),t.project_id,'بدون پروژه')+select('مسئول','fWho',memberMap(),t.assignee_id,'بدون مسئول')+select('وضعیت','fStatus',ST,t.status||'todo')+select('اولویت','fPrio',PR,t.priority||'medium')+field('موعد (تقویم میلادی)','fDue',t.due_date||'','date')+(id&&admin()?btn('حذف وظیفه',`removeTask('${id}')`):''),async()=>{
+    const title=$('fTitle').value.trim();if(!title)return;
+    const ok=await save('tasks',{title,description:$('fDesc').value,project_id:$('fProject').value||null,assignee_id:$('fWho').value||null,status:$('fStatus').value,priority:$('fPrio').value,due_date:$('fDue').value||null},id);
+    if(ok&&i)await write(sb.from('inbox_items').update({state:'processed'}).eq('id',i.id));
+  });
+}
+function removeTask(id){open_('<p>این وظیفه حذف شود؟</p>',()=>write(sb.from('tasks').delete().eq('id',id)))}
+function projectForm(id){
+  const p=D.projects.find(x=>x.id===id)||{};
+  open_(field('نام','pName',p.name)+area('توضیح','pDesc',p.description),()=>{const name=$('pName').value.trim();if(name)save('projects',{name,description:$('pDesc').value},id)});
+}
+function inboxForm(){open_(area('متن','iText')+select('نوع','iType',TY,'idea'),()=>{const content=$('iText').value.trim();if(content)save('inbox_items',{content,item_type:$('iType').value})})}
+function meetingForm(){open_(field('عنوان','mTitle')+field('تاریخ و ساعت','mAt','','datetime-local')+area('خلاصه','mSum')+area('تصمیم‌ها','mDec'),()=>{const title=$('mTitle').value.trim(),at=$('mAt').value;if(title)save('meetings',{title,meeting_at:at?new Date(at).toISOString():null,summary:$('mSum').value,decisions:$('mDec').value})})}
+function viewMeeting(id){const m=D.meetings.find(x=>x.id===id);open_(`<h3>${esc(m.title)}</h3><b>خلاصه</b><p class="meta">${esc(m.summary)}</p><b>تصمیم‌ها</b><p class="meta">${esc(m.decisions)}</p>`)}
+function reminderForm(){
+  open_(field('عنوان','rTitle')+field('تاریخ و ساعت','rAt','','datetime-local')+select('وظیفهٔ مرتبط','rTask',Object.fromEntries(D.tasks.map(t=>[t.id,t.title])),'','بدون ارتباط')+select('مسئول','rWho',memberMap(),'','بدون مسئول')+area('توضیحات','rNote'),()=>{const title=$('rTitle').value.trim(),at=$('rAt').value;if(title&&at)save('reminders',{title,remind_at:new Date(at).toISOString(),task_id:$('rTask').value||null,assigned_to:$('rWho').value||null,note:$('rNote').value})});
+}
+const setReminder=(id,status)=>save('reminders',{status,completed_at:status==='completed'?new Date().toISOString():null},id);
+const nextStatus=id=>{const k=Object.keys(ST),t=D.tasks.find(x=>x.id===id);save('tasks',{status:k[(k.indexOf(t.status)+1)%4]},id)};
+async function invite(){
+  const email=$('inv').value.trim().toLowerCase();if(!email.includes('@'))return;
+  if(await write(sb.from('workspace_invites').insert({workspace_id:ws,email,role:'member',invited_by:user.id})))alert('دعوت ثبت شد. ایمیلی ارسال نمی‌شود؛ همکارتان باید با همین ایمیل ثبت‌نام کند.');
+}
+
+const taskRow=t=>row(t.title,`${pname(t.project_id)} | ${who(t.assignee_id)} | ${day(t.due_date)} | ${PR[t.priority]}`,btn(ST[t.status],`nextStatus('${t.id}')`)+' '+btn('ویرایش',`taskForm('${t.id}')`));
+const stats=a=>`<div class="stats">${a.map(([n,v])=>`<div class="item"><span>${n}</span><b>${v}</b></div>`).join('')}</div>`;
+const progress=p=>{const a=D.tasks.filter(t=>t.project_id===p.id);return `${a.filter(t=>t.status==='done').length} از ${a.length} وظیفه تکمیل‌شده`};
+function filtered(){
+  const rank=Object.keys(PR),q=F.q.toLowerCase();
+  return D.tasks.filter(t=>(!F.status||t.status===F.status)&&(!F.project||t.project_id===F.project)&&(t.title+' '+t.description).toLowerCase().includes(q)).sort((a,b)=>F.sort==='due'?(a.due_date||'9999').localeCompare(b.due_date||'9999'):F.sort==='priority'?rank.indexOf(a.priority)-rank.indexOf(b.priority):(F.sort==='oldest'?1:-1)*a.created_at.localeCompare(b.created_at));
+}
+const filter=(key,map,empty)=>`<select onchange="F.${key}=this.value;render()">${empty?`<option value="">${empty}</option>`:''}${opts(map,F[key])}</select>`;
+const VIEWS={
+  home(){const open=D.tasks.filter(t=>t.status!=='done');return stats([['وظایف باز',open.length],['منتظر پاسخ',open.filter(t=>t.status==='waiting').length],['موعد گذشته',open.filter(t=>t.due_date&&t.due_date<today()).length],['پروژهٔ فعال',D.projects.filter(p=>p.status==='active').length]])+'<h3>نیازمند توجه</h3>'+list(open.filter(t=>['urgent','high'].includes(t.priority)||t.status==='waiting').slice(0,6).map(taskRow))},
+  tasks(){return `<div class="row">${btn('+ وظیفه','taskForm()','btn')}<input placeholder="جست‌وجو" value="${esc(F.q)}" oninput="F.q=this.value;$('tl').innerHTML=list(filtered().map(taskRow))">${filter('status',ST,'همهٔ وضعیت‌ها')}${filter('project',projectMap(),'همهٔ پروژه‌ها')}${filter('sort',{newest:'جدیدترین',oldest:'قدیمی‌ترین',due:'نزدیک‌ترین موعد',priority:'اولویت'})}</div><div id="tl">${list(filtered().map(taskRow))}</div>`},
+  projects(){return (admin()?`<div class="row">${btn('+ پروژه','projectForm()','btn')}</div>`:'')+list(D.projects.map(p=>row(p.name,progress(p),admin()?btn('ویرایش',`projectForm('${p.id}')`):'')))},
+  inbox(){return `<div class="row">${btn('+ ثبت ورودی','inboxForm()','btn')}</div>`+list(D.inbox_items.map(i=>row(i.content,`${TY[i.item_type]} | ${when(i.created_at)}`,i.state==='new'?btn('تبدیل به وظیفه',`taskForm('','${i.id}')`):'بررسی‌شده')))},
+  meetings(){return (admin()?`<div class="row">${btn('+ ثبت جلسه','meetingForm()','btn')}</div>`:'')+list(D.meetings.map(m=>row(m.title,when(m.meeting_at),btn('مشاهده',`viewMeeting('${m.id}')`))))},
+  reminders(){return `<div class="row">${btn('+ یادآوری','reminderForm()','btn')}${filter('rem',RS,'همه')}</div>`+list(D.reminders.filter(r=>!F.rem||r.status===F.rem).map(r=>row(r.title,`${when(r.remind_at)} | ${who(r.assigned_to)}\n${r.note}`,r.status==='pending'?btn('انجام شد',`setReminder('${r.id}','completed')`)+' '+btn('لغو',`setReminder('${r.id}','cancelled')`):RS[r.status])))},
+  reports(){return stats([['کل وظایف',D.tasks.length],...Object.entries(ST).map(([k,n])=>[n,D.tasks.filter(t=>t.status===k).length])])+'<h3>وظایف باز هر عضو</h3>'+list(D.members.map(m=>row(who(m.user_id),D.tasks.filter(t=>t.assignee_id===m.user_id&&t.status!=='done').length+' وظیفهٔ باز')))},
+  team(){return (admin()?`<div class="row"><input id="inv" type="email" placeholder="ایمیل همکار">${btn('ثبت دعوت','invite()','btn')}</div>`:'')+list(D.members.map(m=>row(who(m.user_id),ROLE[m.role])))}
+};
+function go(p){cur=p;render()}
+function render(){
+  $('nav').innerHTML=Object.entries(PAGES).map(([k,n])=>btn(n,`go('${k}')`,k===cur?'on':'')).join('');
+  $('title').textContent=PAGES[cur];$('view').innerHTML=VIEWS[cur]();
+}
+async function logout(){await sb.auth.signOut();location.reload()}
+sb.auth.getSession().then(r=>{if(r.data.session)boot(r.data.session.user)});
+</script></body></html>
